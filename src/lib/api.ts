@@ -224,17 +224,28 @@ export async function uploadMediaFileWithProgress(
   onProgress?: (pct: number) => void,
   signal?: AbortSignal,
 ): Promise<UploadedMediaResponse> {
-  if (auth.currentUser) {
+  // The app server is same-origin, so the browser can report real upload
+  // progress. Firebase Storage rejects the Render origin and leaves the bar at 1%.
+  try {
+    return await uploadMediaFileToLocalDisk(file, metadata, onProgress, signal);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "";
+    if (message === "Upload cancelled" || !auth.currentUser) throw err;
+    console.warn("Server upload failed, trying Firebase Storage:", message);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const cloud = await uploadViaFirebaseStorage(file, metadata, onProgress, signal);
+      const cloud = await Promise.race([
+        uploadViaFirebaseStorage(file, metadata, onProgress, signal),
+        new Promise<null>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Cloud upload timed out")), 12000);
+        }),
+      ]);
       if (cloud) return cloud;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "";
-      if (message === "Upload cancelled") throw err;
-      console.warn("Firebase Storage upload fell back to local disk:", message);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
+    throw err;
   }
-  return uploadMediaFileToLocalDisk(file, metadata, onProgress, signal);
 }
 
 async function uploadMediaFileToLocalDisk(
