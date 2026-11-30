@@ -1978,6 +1978,50 @@ export function ContentStudioView({
   );
 }
 
+function stillFromVideo(file: File): Promise<File> {
+  const url = URL.createObjectURL(file);
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    let settled = false;
+    const finish = (err?: Error, still?: File) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      if (err || !still) reject(err || new Error("Could not save a still from that character video."));
+      else resolve(still);
+    };
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.onerror = () => finish(new Error("Could not read a frame from that character video."));
+    video.onloadeddata = () => {
+      const target = Number.isFinite(video.duration) ? Math.min(0.4, Math.max(0.05, video.duration * 0.1)) : 0.05;
+      if (video.currentTime === target) return;
+      video.currentTime = target;
+    };
+    video.onseeked = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth || 720;
+      canvas.height = video.videoHeight || 1280;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        finish(new Error("Could not save a still from that character video."));
+        return;
+      }
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          finish(new Error("Could not save a still from that character video."));
+          return;
+        }
+        const base = file.name.replace(/\.[^.]+$/, "") || "character";
+        finish(undefined, new File([blob], `${base}-still.jpg`, { type: "image/jpeg" }));
+      }, "image/jpeg", 0.86);
+    };
+    video.src = url;
+  });
+}
+
 export function AvatarsView({
   workspace,
   activeScriptText,
@@ -2036,7 +2080,11 @@ export function AvatarsView({
   const [errorMsg, setErrorMsg] = useState("");
   const fileRef = useRef<HTMLInputElement | null>(null);
   const productVideoRef = useRef<HTMLInputElement | null>(null);
+  const characterVideoRef = useRef<HTMLInputElement | null>(null);
   const [productImageUrl, setProductImageUrl] = useState("");
+  const [characterVideoUrl, setCharacterVideoUrl] = useState("");
+  const [characterVideoName, setCharacterVideoName] = useState("");
+  const [uploadProgress, setUploadProgress] = useState<{ label: string; pct: number } | null>(null);
 
   const avatars = [
     ["Maya", "Warm coach", LOCAL_PHOTOS.ava1],
@@ -2097,35 +2145,79 @@ export function AvatarsView({
     }
   };
 
-  const handleUploadCustom = async (file: File) => {
-    if (!consentConfirmed && file.type.startsWith("image/")) {
-      notify("Confirm image authorization checkbox first");
+  const rememberUpload = (
+    up: { id?: string; originalName: string; kind: MediaAsset["kind"]; url: string; size?: number },
+    file: File,
+    category: MediaAsset["category"],
+  ) => {
+    onAddMediaAsset({
+      id: up.id || `up-${Date.now()}`,
+      name: up.originalName || file.name,
+      kind: up.kind,
+      url: up.url,
+      durationOrSize: `${Math.max(1, Math.round((up.size || file.size) / 1024))} KB`,
+      sourceType: "imported",
+      category,
+      sizeBytes: up.size || file.size,
+      mimeType: file.type,
+    });
+  };
+
+  const handleUploadCustom = async (file: File, purpose: "demo" | "photo" | "character") => {
+    if ((purpose === "photo" || purpose === "character") && !consentConfirmed) {
+      setErrorMsg("Confirm you have rights to this person or photo before uploading.");
       return;
     }
+    const label =
+      purpose === "demo" ? "Product demo" : purpose === "character" ? "Character video" : "Product photo";
+    setErrorMsg("");
+    setUploadProgress({ label, pct: 1 });
     try {
-      const category = file.type.startsWith("video/") ? "product_demo_video" : "product_demo_image";
-      const up = await uploadMediaFileWithProgress(file, { category });
-      onAddMediaAsset({
-        id: up.id || `up-${Date.now()}`,
-        name: up.originalName,
-        kind: up.kind,
-        url: up.url,
-        durationOrSize: `${Math.max(1, Math.round((up.size || file.size) / 1024))} KB`,
-        sourceType: "imported",
-        category,
-      });
-      if (file.type.startsWith("video/")) {
-        notify("Product demo saved. Open Video Editor to cut it with a reference style.");
-        go("Video Editor");
+      if (purpose === "character") {
+        const videoUp = await uploadMediaFileWithProgress(
+          file,
+          { category: "talking_head_clips", description: "Uploaded character video" },
+          (pct) => setUploadProgress({ label, pct: Math.max(1, Math.round(pct * 0.75)) }),
+        );
+        rememberUpload(videoUp, file, "talking_head_clips");
+        setCharacterVideoUrl(videoUp.url);
+        setCharacterVideoName(videoUp.originalName || file.name);
+        setUploadProgress({ label: "Character still", pct: 80 });
+        const still = await stillFromVideo(file);
+        const stillUp = await uploadMediaFileWithProgress(
+          still,
+          { category: "presenter_photograph", description: "Still from uploaded character video" },
+          (pct) => setUploadProgress({ label: "Character still", pct: 80 + Math.round(pct * 0.2) }),
+        );
+        rememberUpload(stillUp, still, "presenter_photograph");
+        setCustomAvatarUrl(stillUp.url);
+        setProductImageUrl("");
+        setSelectedPresenterId("");
+        setVideoMode("image-to-video");
+        setUploadProgress({ label, pct: 100 });
+        notify(`${videoUp.originalName || file.name} is your character. Preset faces are not used.`);
         return;
       }
-      setCustomAvatarUrl(up.url);
-      setProductImageUrl(up.url);
-      setSelectedPresenterId("");
-      setVideoMode("image-to-video");
-      notify("Your product photo is the video reference. Stock faces are not used.");
+
+      const category = purpose === "demo" ? "product_demo_video" : "product_demo_image";
+      const up = await uploadMediaFileWithProgress(file, { category }, (pct) =>
+        setUploadProgress({ label, pct }),
+      );
+      rememberUpload(up, file, category);
+      setUploadProgress({ label, pct: 100 });
+      if (purpose === "photo") {
+        setCustomAvatarUrl(up.url);
+        setProductImageUrl(up.url);
+        setSelectedPresenterId("");
+        setVideoMode("image-to-video");
+        notify("Your product photo is the video reference. Preset faces are not used.");
+      } else {
+        notify(`${up.originalName || file.name} uploaded. It stays in your product footage.`);
+      }
     } catch (err) {
-      notify(err instanceof Error ? err.message : "Upload failed");
+      setErrorMsg(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      window.setTimeout(() => setUploadProgress(null), 700);
     }
   };
 
@@ -2199,8 +2291,8 @@ export function AvatarsView({
       setErrorMsg("Describe the scene action or presenter direction before generating.");
       return;
     }
-    if (videoMode === "image-to-video" && usingStockFace) {
-      setErrorMsg("Upload your product photo or a photo you have rights to. Preset stock faces are not sent to the video model.");
+    if (videoMode === "image-to-video" && usingStockFace && !characterVideoUrl) {
+      setErrorMsg("Upload a product photo or your own character video. Preset faces are not sent to the video model.");
       return;
     }
     setErrorMsg("");
@@ -2266,7 +2358,8 @@ export function AvatarsView({
               style={{ display: "none" }}
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) void handleUploadCustom(f);
+                e.target.value = "";
+                if (f) void handleUploadCustom(f, "photo");
               }}
             />
             <input
@@ -2276,17 +2369,45 @@ export function AvatarsView({
               style={{ display: "none" }}
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) void handleUploadCustom(f);
+                e.target.value = "";
+                if (f) void handleUploadCustom(f, "demo");
               }}
             />
-            <button className="btn primary" type="button" onClick={() => productVideoRef.current?.click()}>
+            <input
+              ref={characterVideoRef}
+              type="file"
+              accept="video/*"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) void handleUploadCustom(f, "character");
+              }}
+            />
+            <button className="btn primary" type="button" disabled={Boolean(uploadProgress)} onClick={() => productVideoRef.current?.click()}>
               ＋ Upload product demo
             </button>
             <button
               className="btn secondary"
+              type="button"
+              disabled={Boolean(uploadProgress)}
               onClick={() => {
                 if (!consentConfirmed) {
-                  notify("Please confirm image ownership/consent below before uploading");
+                  setErrorMsg("Confirm you have rights to this person before uploading a character video.");
+                  return;
+                }
+                characterVideoRef.current?.click();
+              }}
+            >
+              ＋ Upload my character video
+            </button>
+            <button
+              className="btn secondary"
+              type="button"
+              disabled={Boolean(uploadProgress)}
+              onClick={() => {
+                if (!consentConfirmed) {
+                  setErrorMsg("Confirm you have rights to this photo before uploading.");
                   return;
                 }
                 fileRef.current?.click();
@@ -2300,12 +2421,39 @@ export function AvatarsView({
 
       {errorMsg && <div className="mos-error-box">{errorMsg}</div>}
 
+      {uploadProgress && (
+        <div className="card" style={{ padding: 12, marginBottom: 14 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
+            <b>Uploading {uploadProgress.label}</b>
+            <b>{uploadProgress.pct}%</b>
+          </div>
+          <div style={{ height: 8, borderRadius: 99, background: "var(--surface-2, #1c2430)", overflow: "hidden" }}>
+            <div
+              style={{
+                width: `${uploadProgress.pct}%`,
+                height: "100%",
+                background: "var(--accent, #3dd6c6)",
+                transition: "width 160ms linear",
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       <div className="card" style={{ padding: 14, marginBottom: 14 }}>
         <b>Your product footage</b>
         <p style={{ color: "var(--muted)", fontSize: 12, marginTop: 4 }}>
           {productVideos.length} demo video{productVideos.length === 1 ? "" : "s"} and {productImages.length} photo
-          {productImages.length === 1 ? "" : "s"} saved. Video generation uses a photo you upload. The editor cuts the demo.
+          {productImages.length === 1 ? "" : "s"} saved.
+          {characterVideoName ? ` Character video: ${characterVideoName}.` : " Upload your own character video instead of a preset face."}
         </p>
+        {productVideos.length > 0 && (
+          <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12 }}>
+            {productVideos.slice(0, 6).map((m) => (
+              <li key={m.id}>{m.name}</li>
+            ))}
+          </ul>
+        )}
         {productImages.length > 0 && (
           <label style={{ display: "block", marginTop: 8 }}>
             <span>Product photo for this clip</span>
@@ -2617,6 +2765,14 @@ export function AvatarsView({
                 loop
                 style={{ width: "100%", height: "100%", objectFit: "cover" }}
               />
+            ) : characterVideoUrl ? (
+              <video
+                src={characterVideoUrl}
+                controls
+                muted
+                playsInline
+                style={{ width: "100%", height: "100%", objectFit: "cover" }}
+              />
             ) : videoMode === "text-to-video" ? (
               <div style={{ padding: 24, textAlign: "center", color: "var(--muted)", fontSize: 13 }}>
                 <b style={{ display: "block", color: "var(--text)", marginBottom: 6 }}>
@@ -2631,9 +2787,11 @@ export function AvatarsView({
           <h3>
             {videoMode === "text-to-video"
               ? "Text-to-Video Scene"
-              : customAvatarUrl
-                ? "Custom Authorized Avatar"
-                : `${avatars[selected][0]} · Studio`}
+              : characterVideoName
+                ? characterVideoName
+                : customAvatarUrl
+                  ? "Custom Authorized Avatar"
+                  : `${avatars[selected][0]} · Studio`}
           </h3>
           {activeScriptText.trim() && (
             <div className="script-preview">
