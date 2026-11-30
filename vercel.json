@@ -6,7 +6,7 @@
   "functions": {
     "api/index.ts": {
       "maxDuration": 60,
-      "includeFiles": "{server.js,firebase-applet-config.json}"
+      "includeFiles": "{server-dist/**,firebase-applet-config.json}"
     }
   },
   "crons": [

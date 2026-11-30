@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from "http";
-import "./ensure-runtime-deps.js";
 
 type RequestHandler = (req: IncomingMessage, res: ServerResponse) => void;
 
@@ -17,7 +16,10 @@ function sendJson(res: ServerResponse, status: number, body: Record<string, unkn
 }
 
 async function resolveAppHandler(): Promise<RequestHandler> {
-  const loaded = await import("../server.js");
+  // esbuild writes this file during `npm run build`. The import stays a literal so
+  // the Vercel file tracer ships the split bundle with the function.
+  // @ts-ignore Generated bundle is absent until the build step.
+  const loaded = await import("../server-dist/server.js");
   const app = await loaded.createMarketingOsApp();
   return app as unknown as RequestHandler;
 }

@@ -8,10 +8,10 @@
   },
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --packages=external --format=esm --outfile=server.js",
-    "start": "NODE_ENV=production node server.js",
+    "build": "vite build && esbuild server.ts --bundle --splitting --platform=node --packages=external --format=esm --outdir=server-dist",
+    "start": "NODE_ENV=production node server-dist/server.js",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist server.js server-dist",
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "vercel:env": "node scripts/vercel-env-sync.mjs",

@@ -7,6 +7,8 @@ export function isVercelRuntime(): boolean {
 }
 
 function writableBaseDir(): string {
+  const configured = process.env.DATA_ROOT?.trim();
+  if (configured) return configured;
   if (isVercelRuntime()) {
     return path.join(os.tmpdir(), "marketing-os");
   }
@@ -158,6 +160,11 @@ export function resolvePublicBaseUrl(req?: RequestUrlLike): string {
   const vercelHost = process.env.VERCEL_URL?.trim();
   if (vercelHost) {
     return `https://${vercelHost.replace(/^https?:\/\//i, "").replace(/\/$/, "")}`;
+  }
+
+  const renderUrl = process.env.RENDER_EXTERNAL_URL?.trim();
+  if (renderUrl && /^https?:\/\//i.test(renderUrl)) {
+    return renderUrl.replace(/\/$/, "");
   }
 
   const reqHost = req?.get?.("host")?.trim();

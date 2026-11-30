@@ -2,17 +2,7 @@ import "./server/loadEnv.js";
 import http from "http";
 import path from "path";
 import fs from "fs";
-import express, { type NextFunction, type Request, type Response } from "express";
-import { apiRateLimiter, attachFirebaseUser } from "./server/middleware/auth.js";
-import intelligenceRouter from "./server/routes/intelligence.js";
-import aiStudioRouter from "./server/routes/aiStudio.js";
-import videoEditorRouter from "./server/routes/videoEditor.js";
-import integrationsRouter from "./server/routes/integrations.js";
-import composioRouter from "./server/routes/composio.js";
-import pipelineRouter from "./server/routes/pipeline.js";
-import growthAnalyticsRouter from "./server/routes/growthAnalytics.js";
-import operationsRouter, { startBackgroundScheduler } from "./server/routes/operations.js";
-import { attachLiveVoiceBridge } from "./server/live/liveBridge.js";
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import {
   getUploadsRootDir,
   hasFfmpegBinary,
@@ -20,6 +10,40 @@ import {
   isVercelRuntime,
   resolvePublicBaseUrl,
 } from "./server/utils/paths.js";
+
+async function mountApiRouters(app: Express): Promise<void> {
+  const [
+    authMod,
+    intelligenceMod,
+    aiStudioMod,
+    videoEditorMod,
+    integrationsMod,
+    composioMod,
+    pipelineMod,
+    growthMod,
+    operationsMod,
+  ] = await Promise.all([
+    import("./server/middleware/auth.js"),
+    import("./server/routes/intelligence.js"),
+    import("./server/routes/aiStudio.js"),
+    import("./server/routes/videoEditor.js"),
+    import("./server/routes/integrations.js"),
+    import("./server/routes/composio.js"),
+    import("./server/routes/pipeline.js"),
+    import("./server/routes/growthAnalytics.js"),
+    import("./server/routes/operations.js"),
+  ]);
+  app.use("/api", authMod.attachFirebaseUser);
+  app.use("/api", authMod.apiRateLimiter());
+  app.use("/api", intelligenceMod.default);
+  app.use("/api", aiStudioMod.default);
+  app.use("/api", videoEditorMod.default);
+  app.use("/api", integrationsMod.default);
+  app.use("/api", composioMod.default);
+  app.use("/api", pipelineMod.default);
+  app.use("/api", growthMod.default);
+  app.use("/api", operationsMod.default);
+}
 
 function isAllowedCorsOrigin(origin: string, req: Request): boolean {
   try {
@@ -138,17 +162,6 @@ export async function createMarketingOsApp(httpServer?: http.Server) {
     });
   });
 
-  app.use("/api", attachFirebaseUser);
-  app.use("/api", apiRateLimiter());
-  app.use("/api", intelligenceRouter);
-  app.use("/api", aiStudioRouter);
-  app.use("/api", videoEditorRouter);
-  app.use("/api", integrationsRouter);
-  app.use("/api", composioRouter);
-  app.use("/api", pipelineRouter);
-  app.use("/api", growthAnalyticsRouter);
-  app.use("/api", operationsRouter);
-
   app.get(["/auth/callback", "/auth/callback/"], (req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.send(renderOAuthCallbackHtml(req));
@@ -186,10 +199,22 @@ export async function createMarketingOsApp(httpServer?: http.Server) {
         next(err);
       }
     });
-  } else if (isProd && !isVercel) {
+  }
+
+  await mountApiRouters(app);
+
+  if (isProd && !isVercel) {
     const distDir = path.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
-    app.get("*", (_req, res) => {
+    app.use((req, res, next) => {
+      if (req.method !== "GET" && req.method !== "HEAD") return next();
+      if (
+        req.path.startsWith("/api") ||
+        req.path.startsWith("/uploads") ||
+        req.path.startsWith("/auth")
+      ) {
+        return next();
+      }
       res.sendFile(path.join(distDir, "index.html"));
     });
   }
@@ -247,6 +272,8 @@ async function startServer() {
   const server = http.createServer();
   const app = await createMarketingOsApp(server);
   server.on("request", app);
+  const { attachLiveVoiceBridge } = await import("./server/live/liveBridge.js");
+  const { startBackgroundScheduler } = await import("./server/routes/operations.js");
   attachLiveVoiceBridge(server);
   startBackgroundScheduler();
 

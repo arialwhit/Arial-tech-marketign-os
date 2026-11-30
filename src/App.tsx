@@ -4,7 +4,7 @@ import { AuthModal } from "./components/AuthModal";
 import { GoogleWorkspaceModal } from "./components/GoogleWorkspaceModal";
 import { LiveVoiceModal } from "./components/LiveVoiceModal";
 import { ModelSelector } from "./components/ModelSelector";
-import { useMarketingOS } from "./hooks/useMarketingOS";
+import { useMarketingOS, workspaceHasCompletedAnalysis } from "./hooks/useMarketingOS";
 import { apiGet, apiPost, uploadMediaFile } from "./lib/api";
 import { reloadCurrentUser, sendVerificationEmail } from "./lib/firebase";
 import type {
@@ -474,10 +474,6 @@ function OnboardingFlow({
     step,
     authUser,
   ]);
-
-  useEffect(() => {
-    if (authUser && step === 0 && !canCancel) setStep(1);
-  }, [authUser, canCancel, step]);
 
   const businessReady =
     name.trim().length > 1 &&
@@ -1398,22 +1394,19 @@ export default function App() {
   }, [mos.workspace.id]);
 
   useEffect(() => {
-    const ws = mos.workspace;
-    const established =
-      Boolean(ws.onboarded) ||
-      ((ws.name || "").trim().length > 1 &&
-        ((ws.websiteUrl || "").trim().length > 3 ||
-          (ws.description || "").trim().length >= 12 ||
-          (ws.positioning || "").trim().length >= 12 ||
-          (ws.valueProposition || "").trim().length >= 12 ||
-          (ws.products || []).length > 0 ||
-          (ws.objectives || []).length > 0 ||
-          (ws.channels || []).length > 0));
-    if (established && !onboarded && !creatingNewWorkspace) {
-      setOnboarded(true);
-      localStorage.setItem("mos-onboarded", "yes");
+    if (creatingNewWorkspace || !mos.authUser || !mos.workspacesResolved) return;
+    if (workspaceHasCompletedAnalysis(mos.workspace)) {
+      if (!onboarded) {
+        setOnboarded(true);
+        localStorage.setItem("mos-onboarded", "yes");
+      }
+      return;
     }
-  }, [creatingNewWorkspace, mos.workspace, onboarded]);
+    if (onboarded) {
+      setOnboarded(false);
+      localStorage.removeItem("mos-onboarded");
+    }
+  }, [creatingNewWorkspace, mos.authUser, mos.workspace, mos.workspacesResolved, onboarded]);
 
   useEffect(() => {
     const initialPath = window.location.pathname.replace(/\/+$/, "") || "/";
@@ -1684,18 +1677,9 @@ export default function App() {
     );
   }
 
-  const savedBusiness =
-    Boolean(mos.workspace.onboarded) ||
-    ((mos.workspace.name || "").trim().length > 1 &&
-      ((mos.workspace.websiteUrl || "").trim().length > 3 ||
-        (mos.workspace.description || "").trim().length >= 12 ||
-        (mos.workspace.positioning || "").trim().length >= 12 ||
-        (mos.workspace.valueProposition || "").trim().length >= 12 ||
-        (mos.workspace.products || []).length > 0 ||
-        (mos.workspace.objectives || []).length > 0 ||
-        (mos.workspace.channels || []).length > 0));
+  const savedBusiness = workspaceHasCompletedAnalysis(mos.workspace);
 
-  if (creatingNewWorkspace || (!onboarded && !savedBusiness)) {
+  if (creatingNewWorkspace || !savedBusiness) {
     return (
       <>
         <OnboardingFlow

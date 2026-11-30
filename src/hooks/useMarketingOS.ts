@@ -65,69 +65,17 @@ const USER_ACTIVE_WS_PREFIX = "mos-user-active-ws:";
 const ACCOUNT_WS_PREFIX = "mos-account-workspace:";
 const WS_CACHE_PREFIX = "mos-ws-data:";
 
-function workspaceIsEstablished(ws: Partial<WorkspaceProfile> | null | undefined): boolean {
+/** True only after the opening analysis has written a real business profile. */
+export function workspaceHasCompletedAnalysis(
+  ws: Partial<WorkspaceProfile> | null | undefined,
+): boolean {
   if (!ws) return false;
-  const name = (ws.name || "").trim();
-  const hasBusiness =
-    (ws.websiteUrl || "").trim().length > 3 ||
-    (ws.description || "").trim().length >= 12 ||
+  if ((ws.name || "").trim().length < 2) return false;
+  return (
     (ws.positioning || "").trim().length >= 12 ||
     (ws.valueProposition || "").trim().length >= 12 ||
-    (ws.brandVoiceNotes || "").trim().length >= 12 ||
-    (ws.products || []).length > 0 ||
-    (ws.objectives || []).length > 0 ||
-    (ws.channels || []).length > 0;
-  return Boolean(ws.onboarded) || (name.length > 1 && hasBusiness);
-}
-
-function readDraftWorkspace(uid: string): WorkspaceProfile | null {
-  const keys = [`mos-onboarding-draft-v1:${uid}`, "mos-onboarding-draft-v1"];
-  for (const key of keys) {
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const draft = JSON.parse(raw) as {
-        name?: string;
-        url?: string;
-        industry?: string;
-        companySize?: string;
-        description?: string;
-        location?: string;
-        targetCountries?: string;
-        selectedProducts?: string[];
-        selectedObjectives?: string[];
-        selectedChannels?: string[];
-      };
-      const name = (draft.name || "").trim();
-      const websiteUrl = (draft.url || "").trim();
-      const description = (draft.description || "").trim();
-      const products = draft.selectedProducts || [];
-      if (name.length < 2) continue;
-      if (websiteUrl.length < 4 && description.length < 12 && products.length === 0) continue;
-      const base = createDefaultWorkspace(uid);
-      const stableId = `ws-${uid.replace(/[^a-zA-Z0-9]/g, "").slice(0, 18) || "acct"}-primary`;
-      return {
-        ...base,
-        id: stableId,
-        ownerId: uid,
-        name,
-        websiteUrl,
-        industry: draft.industry || base.industry,
-        companySize: draft.companySize || base.companySize,
-        description,
-        location: draft.location || "",
-        targetCountries: draft.targetCountries || "",
-        products,
-        objectives: draft.selectedObjectives || [],
-        channels: draft.selectedChannels || [],
-        onboarded: true,
-        isDemo: false,
-      };
-    } catch {
-      // Ignore a damaged draft and try the next key.
-    }
-  }
-  return null;
+    (ws.brandVoiceNotes || "").trim().length >= 12
+  );
 }
 
 function readAccountWorkspace(uid: string): WorkspaceProfile | null {
@@ -348,7 +296,7 @@ export function useMarketingOS() {
   }, [workspace.id]);
 
   useEffect(() => {
-    if (!authUser || !workspaceIsEstablished(workspace)) return;
+    if (!authUser || !workspaceHasCompletedAnalysis(workspace)) return;
     try {
       localStorage.setItem(
         `${ACCOUNT_WS_PREFIX}${authUser.uid}`,
@@ -881,16 +829,16 @@ export function useMarketingOS() {
           localPref = "";
         }
         const preferredId = savedActiveWorkspaceIdRef.current || localPref;
-        const established = list.filter((w) => workspaceIsEstablished(w));
+        const established = list.filter((w) => workspaceHasCompletedAnalysis(w));
         const cloudTarget =
           (preferredId && established.find((w) => w.id === preferredId)) ||
           established[0] ||
           (preferredId && list.find((w) => w.id === preferredId)) ||
           null;
         const savedLocal = readAccountWorkspace(authUser.uid);
-        const localTarget = workspaceIsEstablished(curWs)
+        const localTarget = workspaceHasCompletedAnalysis(curWs)
           ? curWs
-          : savedLocal && workspaceIsEstablished(savedLocal)
+          : savedLocal && workspaceHasCompletedAnalysis(savedLocal)
             ? savedLocal
             : null;
 
@@ -916,7 +864,7 @@ export function useMarketingOS() {
           );
         };
 
-        if (cloudTarget && workspaceIsEstablished(cloudTarget)) {
+        if (cloudTarget && workspaceHasCompletedAnalysis(cloudTarget)) {
           const alreadyHere = curWs.id === cloudTarget.id && curWs.onboarded;
           if (!alreadyHere) openEstablished(cloudTarget);
           finish();
@@ -933,11 +881,11 @@ export function useMarketingOS() {
           let opened = false;
           try {
             const activeId = (savedActiveWorkspaceIdRef.current || localPref).replace(/[^a-zA-Z0-9_-]/g, "");
-            if (activeId && !list.some((w) => w.id === activeId && workspaceIsEstablished(w))) {
+            if (activeId && !list.some((w) => w.id === activeId && workspaceHasCompletedAnalysis(w))) {
               const direct = await getDoc(doc(db, "workspaces", activeId));
               if (direct.exists()) {
                 const ws = { ...(direct.data() as WorkspaceProfile), id: direct.id };
-                if (ws.ownerId === authUser.uid && workspaceIsEstablished(ws)) {
+                if (ws.ownerId === authUser.uid && workspaceHasCompletedAnalysis(ws)) {
                   openEstablished(ws);
                   opened = true;
                   return;
@@ -945,16 +893,9 @@ export function useMarketingOS() {
               }
             }
 
-            const drafted = readDraftWorkspace(authUser.uid);
-            if (drafted) {
-              openEstablished(drafted);
-              opened = true;
-              return;
-            }
-
             for (const ws of list) {
               const cleanId = (ws.id || "").replace(/[^a-zA-Z0-9_-]/g, "");
-              if (!cleanId) continue;
+              if (!cleanId || workspaceHasCompletedAnalysis(ws)) continue;
               const items = await getDocs(
                 query(
                   collection(db, "workspaces", cleanId, "items"),
@@ -962,12 +903,18 @@ export function useMarketingOS() {
                   limit(8),
                 ),
               );
-              const hasSavedWork = items.docs.some((item) => {
+              const hasAnalysisRecord = items.docs.some((item) => {
                 const kind = String(item.data().kind || "");
-                return ["strategy", "project", "session", "calendar_post", "media_asset", "notebook"].includes(kind);
+                return kind === "strategy" || kind === "notebook";
               });
-              if (hasSavedWork) {
-                openEstablished(ws);
+              if (hasAnalysisRecord) {
+                openEstablished({
+                  ...ws,
+                  valueProposition:
+                    (ws.valueProposition || "").trim() ||
+                    (ws.description || "").trim() ||
+                    "Saved business analysis",
+                });
                 opened = true;
                 return;
               }
@@ -976,8 +923,8 @@ export function useMarketingOS() {
             console.warn("Saved workspace lookup note:", err);
           } finally {
             if (!opened) {
-              const remembered = readDraftWorkspace(authUser.uid) || readAccountWorkspace(authUser.uid);
-              if (remembered && workspaceIsEstablished(remembered)) {
+              const remembered = readAccountWorkspace(authUser.uid);
+              if (remembered && workspaceHasCompletedAnalysis(remembered)) {
                 openEstablished(remembered);
                 opened = true;
               }
@@ -985,7 +932,7 @@ export function useMarketingOS() {
             if (
               !opened &&
               list.length === 0 &&
-              !workspaceIsEstablished(latestWorkspaceRef.current) &&
+              !workspaceHasCompletedAnalysis(latestWorkspaceRef.current) &&
               isGoogleSignedInUser(authUser) &&
               autoProvisionedForUidRef.current !== authUser.uid
             ) {
@@ -1016,8 +963,8 @@ export function useMarketingOS() {
         })();
       },
       (error) => {
-        const saved = readAccountWorkspace(authUser.uid) || readDraftWorkspace(authUser.uid);
-        if (saved && workspaceIsEstablished(saved)) {
+        const saved = readAccountWorkspace(authUser.uid);
+        if (saved && workspaceHasCompletedAnalysis(saved)) {
           restoreWorkspaceSession({
             ...saved,
             ownerId: authUser.uid,
@@ -1441,7 +1388,7 @@ export function useMarketingOS() {
   const signOutAccount = useCallback(async () => {
     const uid = authUser?.uid || "";
     const current = latestWorkspaceRef.current;
-    if (uid && workspaceIsEstablished(current)) {
+    if (uid && workspaceHasCompletedAnalysis(current)) {
       try {
         localStorage.setItem(
           `${ACCOUNT_WS_PREFIX}${uid}`,

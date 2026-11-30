@@ -939,7 +939,8 @@ describe("Marketing OS API, FFmpeg, SSRF & Security Suite", () => {
 
   it("wires static ../server.js import in api/index.ts, resolves proxy URLs, enforces CORS & cron auth, and invokes serverless handler under VERCEL=1", async () => {
     const apiEntrySrc = fs.readFileSync(path.resolve(process.cwd(), "api/index.ts"), "utf8");
-    expect(apiEntrySrc).toMatch(/from\s+["']\.\.\/server\.js["']/);
+    expect(apiEntrySrc).toMatch(/import\(\s*["']\.\.\/server-dist\/server\.js["']\s*\)/);
+    expect(apiEntrySrc).not.toMatch(/ensure-runtime-deps/);
     expect(apiEntrySrc).not.toMatch(/bundledServerPath/);
 
     const { resolvePublicBaseUrl } = await import("../server/utils/paths.ts");

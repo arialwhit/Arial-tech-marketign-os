@@ -1,0 +1,29 @@
+# One web service runs the built site and the API in the same Node process.
+# Connect this repo in Render and apply the blueprint, then fill the secret env vars.
+services:
+  - type: web
+    name: marketing-os
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_ROOT
+        value: /var/marketing-os
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: COMPOSIO_API_KEY
+        sync: false
+      - key: COMPOSIO_MCP_URL
+        value: https://connect.composio.dev/mcp
+      - key: MOS_CREDENTIAL_SECRET
+        sync: false
+      - key: CRON_SECRET
+        generateValue: true
+    disk:
+      name: marketing-os-data
+      mountPath: /var/marketing-os
+      sizeGB: 1
