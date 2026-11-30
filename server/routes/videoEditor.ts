@@ -694,7 +694,7 @@ router.post("/editor/render", async (req, res) => {
     };
     const { w, h } = dimensions[aspectRatio] || dimensions["9:16"];
     const safeStart = Math.max(0, Number(trimStartSec) || 0);
-    const safeDuration = Math.min(60, Math.max(2, Number(trimDurationSec) || 8));
+    const safeDuration = Math.min(180, Math.max(2, Number(trimDurationSec) || 30));
     const safeSpeed = Math.min(1.5, Math.max(0.75, Number(speed) || 1.0));
     const safeZoom = Math.min(1.3, Math.max(1.0, Number(zoomFactor) || 1.0));
     const safeVoVol = Math.min(2.0, Math.max(0.1, Number(voVolume) || 1.0));
@@ -704,23 +704,45 @@ router.post("/editor/render", async (req, res) => {
     const outPath = path.join(RENDERS_DIR, outFilename);
 
     let primaryVideoPath = "";
-    const isSingleVisual = resolvedVisuals.length === 1;
-    const perClipSec = Math.max(1.5, Number((safeDuration / resolvedVisuals.length).toFixed(2)));
-
-    if (!isSingleVisual) {
-      const normalizedClips: string[] = [];
-      for (let i = 0; i < Math.min(6, resolvedVisuals.length); i++) {
-        const src = resolvedVisuals[i];
+    const probeDuration = async (filePath: string): Promise<number> => {
+      try {
+        const { stdout } = await execFileAsync(
+          FFPROBE_BIN,
+          ["-v", "quiet", "-show_entries", "format=duration", "-of", "csv=p=0", filePath],
+          { timeout: 20000 },
+        );
+        const n = Number(String(stdout).trim());
+        return Number.isFinite(n) && n > 0.4 ? n : 4;
+      } catch {
+        return 4;
+      }
+    };
+    const sourceClips = await Promise.all(
+      resolvedVisuals.slice(0, 8).map(async (src) => {
         const ext = path.extname(src).toLowerCase();
         const isImg = [".jpg", ".jpeg", ".png", ".webp"].includes(ext);
-        const clipOut = path.join(TEMP_DIR, `seg-${job.id}-${i}.mp4`);
-        tempFilesToClean.push(clipOut);
+        return { src, isImg, duration: isImg ? 3 : await probeDuration(src) };
+      }),
+    );
+    const totalSource = sourceClips.reduce((sum, clip) => sum + clip.duration, 0);
+    const assemble = sourceClips.length > 1 || totalSource + 0.4 < safeDuration;
 
+    if (assemble) {
+      const normalizedClips: string[] = [];
+      let filled = 0;
+      let guard = 0;
+      while (filled < safeDuration - 0.35 && guard < 24) {
+        const item = sourceClips[guard % sourceClips.length];
+        const remaining = Math.max(1.2, safeDuration - filled);
+        const take = Math.min(item.duration, remaining);
+        const clipOut = path.join(TEMP_DIR, `seg-${job.id}-${guard}.mp4`);
+        tempFilesToClean.push(clipOut);
         const segArgs = ["-y"];
-        if (isImg) {
-          segArgs.push("-loop", "1", "-t", String(perClipSec), "-i", src);
+        if (item.isImg) {
+          segArgs.push("-loop", "1", "-t", take.toFixed(2), "-i", item.src);
         } else {
-          segArgs.push("-ss", i === 0 ? String(safeStart) : "0", "-t", String(perClipSec), "-i", src);
+          const startAt = guard < sourceClips.length && guard === 0 ? safeStart : 0;
+          segArgs.push("-ss", String(startAt), "-t", take.toFixed(2), "-i", item.src);
         }
         segArgs.push(
           "-vf",
@@ -734,8 +756,10 @@ router.post("/editor/render", async (req, res) => {
           "23",
           clipOut,
         );
-        await execFileAsync(FFMPEG_BIN, segArgs, { timeout: 90000 });
+        await execFileAsync(FFMPEG_BIN, segArgs, { timeout: 120000 });
         normalizedClips.push(clipOut);
+        filled += take;
+        guard += 1;
       }
 
       const listFile = path.join(TEMP_DIR, `concat-${job.id}.txt`);
@@ -751,7 +775,7 @@ router.post("/editor/render", async (req, res) => {
       await execFileAsync(
         FFMPEG_BIN,
         ["-y", "-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", mergedVisual],
-        { timeout: 90000 },
+        { timeout: 120000 },
       );
       primaryVideoPath = mergedVisual;
     } else {
@@ -760,6 +784,7 @@ router.post("/editor/render", async (req, res) => {
 
     stateStore.updateVideoJob(job.id, { progressPct: 60 });
 
+    const isSingleVisual = !assemble;
     const primaryExt = path.extname(primaryVideoPath).toLowerCase();
     const isPrimaryImage = isSingleVisual && [".jpg", ".jpeg", ".png", ".webp"].includes(primaryExt);
 

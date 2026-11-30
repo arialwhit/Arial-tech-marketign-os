@@ -2036,6 +2036,8 @@ export function AvatarsView({
   onPatchProject,
   onAddMediaAsset,
   onConsumeCredits,
+  onSendToEditor,
+  onSetActiveScript,
   go,
   notify,
 }: {
@@ -2055,6 +2057,8 @@ export function AvatarsView({
   onPatchProject?: (id: string, patch: Partial<ContentProject>) => Promise<ContentProject>;
   onAddMediaAsset: (asset: MediaAsset) => void;
   onConsumeCredits: (amount: number, label: string) => void;
+  onSendToEditor?: (urls: string[]) => void;
+  onSetActiveScript?: (title: string, text: string) => void;
   go: (p: Page) => void;
   notify: (s: string) => void;
 }) {
@@ -2074,6 +2078,7 @@ export function AvatarsView({
   const [customAvatarUrl, setCustomAvatarUrl] = useState("");
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [motionPrompt, setMotionPrompt] = useState("");
+  const [studioScript, setStudioScript] = useState(activeScriptText || "");
   const [aspectRatio, setAspectRatio] = useState<"9:16" | "16:9">("9:16");
   const [generating, setGenerating] = useState(false);
   const [generatedVideoUrl, setGeneratedVideoUrl] = useState("");
@@ -2299,7 +2304,7 @@ export function AvatarsView({
     setGenerating(true);
     try {
       const res = await apiPost<{ videoUrl: string; interactionId: string }>("/api/video/generate", {
-        prompt: `${motionPrompt.trim()}${workspace.name ? `. Brand: ${workspace.name}` : ""}${activeScriptText ? `. Script context: ${activeScriptText.slice(0, 220)}` : ""}. Keep the real product and person from the reference. Natural camera, real lighting, no stock influencer, no plastic skin.`,
+        prompt: `${studioScript.trim() ? `Script: ${studioScript.trim().slice(0, 700)}. ` : ""}${motionPrompt.trim()}${workspace.name ? `. Brand: ${workspace.name}` : ""}. Keep the real product and person from the reference. Natural camera, real lighting, no stock influencer, no plastic skin.`,
         imageUrl: videoMode === "image-to-video" ? activeImage : undefined,
         aspectRatio: formatType === "long_form" ? "16:9" : aspectRatio,
         duration: formatType === "long_form" ? "8s" : "6s",
@@ -2729,6 +2734,15 @@ export function AvatarsView({
           <div className="card" style={{ padding: 16, marginTop: videoMode === "image-to-video" ? 14 : 0 }}>
             <div className="form-grid">
               <label className="wide">
+                <span>Script for this video</span>
+                <textarea
+                  rows={4}
+                  placeholder="Write the full script. A generated shot is about 8 seconds. Build the full cut to keep your demo and character for the whole script."
+                  value={studioScript}
+                  onChange={(e) => setStudioScript(e.target.value)}
+                />
+              </label>
+              <label className="wide">
                 <span>{videoMode === "text-to-video" ? "Scene & camera direction" : "Motion & scene direction"}</span>
                 <textarea
                   rows={3}
@@ -2809,6 +2823,22 @@ export function AvatarsView({
               : videoMode === "text-to-video"
                 ? "Generate Scene Video (MP4) →"
                 : "Generate Presenter Video (MP4) →"}
+          </button>
+          <button
+            className="btn secondary"
+            type="button"
+            style={{ marginTop: 8 }}
+            onClick={() => {
+              const urls = [
+                ...(characterVideoUrl ? [characterVideoUrl] : []),
+                ...productVideos.map((item) => item.url),
+              ].filter((url, index, all) => url && all.indexOf(url) === index);
+              onSetActiveScript?.(workspace.name || "Video", studioScript || motionPrompt);
+              if (urls.length > 0) onSendToEditor?.(urls);
+              go("Video Editor");
+            }}
+          >
+            Build the full cut with my videos →
           </button>
           {generatedVideoUrl && (
             <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>

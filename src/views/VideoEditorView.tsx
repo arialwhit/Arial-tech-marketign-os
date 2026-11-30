@@ -105,7 +105,14 @@ export function VideoEditorView({
   );
 
   const [trimStartSec, setTrimStartSec] = useState(0);
-  const [trimDurationSec, setTrimDurationSec] = useState(8);
+  const [trimDurationSec, setTrimDurationSec] = useState(30);
+  const [editorScript, setEditorScript] = useState(activeScriptText || "");
+  const [sceneDirections, setSceneDirections] = useState(
+    "Open on the hook\nHold the phone up and use the app in the workout\nCut to the product demo\nClose on the character and the call to action",
+  );
+  const [analysisNote, setAnalysisNote] = useState("");
+  const [analyzingVideo, setAnalyzingVideo] = useState(false);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [captionOverlay, setCaptionOverlay] = useState("");
   const [zoomPct, setZoomPct] = useState(65);
   const [playing, setPlaying] = useState(false);
@@ -323,10 +330,14 @@ export function VideoEditorView({
         ? "product_demo_image"
         : "product_demo_video";
     try {
-      const uploaded = await uploadMediaFileWithProgress(file, {
-        category,
-        description: category === "product_demo_video" ? "Product demonstration video" : "",
-      });
+      const uploaded = await uploadMediaFileWithProgress(
+        file,
+        {
+          category,
+          description: category === "product_demo_video" ? "Product demonstration video" : "",
+        },
+        (pct) => setUploadPct(pct),
+      );
       const asset: MediaAsset = {
         id: uploaded.id || `up-${Date.now()}`,
         name: uploaded.originalName,
@@ -350,7 +361,117 @@ export function VideoEditorView({
       notify(`Uploaded ${uploaded.originalName}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Media upload failed");
+    } finally {
+      setUploadPct(null);
     }
+  };
+
+  const secondsForScript = (text: string) => {
+    const words = text.trim().split(/\s+/).filter(Boolean).length;
+    if (words < 8) return 15;
+    return Math.min(180, Math.max(15, Math.round(words / 2.4)));
+  };
+
+  const useSavedFootage = () => {
+    const saved = mediaAssets.filter(
+      (m) =>
+        m.kind === "video" &&
+        m.url &&
+        (m.category === "product_demo_video" ||
+          m.category === "talking_head_clips" ||
+          m.category === "founder_clips" ||
+          m.category === "product_clips"),
+    );
+    if (saved.length === 0) {
+      setErrorMsg("Upload a product demo and a character video first. They stay in the library and are reused here.");
+      return;
+    }
+    const urls = saved.map((m) => m.url);
+    setSelectedClips(urls);
+    setSelectedSourceUrl(urls[0]);
+    const nextDuration = secondsForScript(editorScript || activeScriptText);
+    setTrimDurationSec(nextDuration);
+    setErrorMsg("");
+    notify(`Timeline loaded with ${urls.length} saved video${urls.length === 1 ? "" : "s"} for a ${nextDuration}s cut.`);
+  };
+
+  const analyzeSelectedVideo = async () => {
+    const url = selectedSourceUrl || selectedClips[0];
+    if (!url) {
+      setErrorMsg("Select a video to analyze.");
+      return;
+    }
+    setAnalyzingVideo(true);
+    setErrorMsg("");
+    try {
+      const res = await apiPost<{
+        breakdown?: { hookBreakdown?: string; pacingSummary?: string; durationSec?: number };
+        metadata?: { durationSec?: number; width?: number; height?: number };
+      }>("/api/intelligence/video", {
+        assetUrl: url,
+        title: activeTitle || "Uploaded video",
+        business: workspace,
+        model: models.textModel,
+      });
+      const measured = res.metadata?.durationSec || res.breakdown?.durationSec;
+      if (measured && measured >= 2) setTrimDurationSec(Math.min(180, measured));
+      const note = [res.breakdown?.hookBreakdown, res.breakdown?.pacingSummary].filter(Boolean).join(" ");
+      setAnalysisNote(
+        note ||
+          (measured
+            ? `Measured ${measured}s${res.metadata?.width ? ` at ${res.metadata.width}×${res.metadata.height}` : ""}.`
+            : "Analysis saved. The timeline can follow this format."),
+      );
+      notify("Video format analyzed.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Video analysis failed");
+    } finally {
+      setAnalyzingVideo(false);
+    }
+  };
+
+  const buildFullCut = async () => {
+    const lines = sceneDirections
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const duration = Math.max(trimDurationSec, secondsForScript(editorScript || activeScriptText));
+    setTrimDurationSec(duration);
+    const captions =
+      lines.length > 0
+        ? lines.map((text, index) => {
+            const slice = duration / lines.length;
+            return {
+              startSec: Number((index * slice).toFixed(2)),
+              endSec: Number(((index + 1) * slice).toFixed(2)),
+              text,
+            };
+          })
+        : [];
+    if (captions.length > 0) {
+      setCaptionsTrack(captions);
+      setBurnSubtitles(true);
+      setCaptionOverlay(captions[0].text);
+    }
+    const saved = mediaAssets
+      .filter(
+        (m) =>
+          m.kind === "video" &&
+          m.url &&
+          (m.category === "product_demo_video" ||
+            m.category === "talking_head_clips" ||
+            m.category === "founder_clips" ||
+            m.category === "product_clips"),
+      )
+      .map((m) => m.url);
+    const clips = selectedClips.length > 0 ? selectedClips : saved;
+    if (clips.length === 0) {
+      setErrorMsg("Upload a product demo and a character video, then build the full cut.");
+      return;
+    }
+    setSelectedClips(clips);
+    setSelectedSourceUrl(clips[0]);
+    await renderVideoFfmpeg({ durationSec: duration, clips, captions });
   };
 
   const runAiPlan = async () => {
@@ -455,9 +576,19 @@ export function VideoEditorView({
     }
   };
 
-  const renderVideoFfmpeg = async () => {
+  const renderVideoFfmpeg = async (override?: {
+    durationSec?: number;
+    clips?: string[];
+    captions?: Array<{ startSec: number; endSec: number; text: string }>;
+  }) => {
     const clipsToRender =
-      selectedClips.length > 0 ? selectedClips : selectedSourceUrl ? [selectedSourceUrl] : [];
+      override?.clips && override.clips.length > 0
+        ? override.clips
+        : selectedClips.length > 0
+          ? selectedClips
+          : selectedSourceUrl
+            ? [selectedSourceUrl]
+            : [];
     if (clipsToRender.length === 0) {
       setErrorMsg("Upload or select a video or image clip from Project Media before rendering.");
       return;
@@ -465,12 +596,15 @@ export function VideoEditorView({
     setErrorMsg("");
     setRendering(true);
     try {
+      const durationSec = override?.durationSec ?? trimDurationSec;
       const effectiveCaptions =
-        captionsTrack.length > 0
-          ? captionsTrack
-          : captionOverlay.trim()
-            ? [{ startSec: 0, endSec: trimDurationSec, text: captionOverlay.trim() }]
-            : [];
+        override?.captions && override.captions.length > 0
+          ? override.captions
+          : captionsTrack.length > 0
+            ? captionsTrack
+            : captionOverlay.trim()
+              ? [{ startSec: 0, endSec: durationSec, text: captionOverlay.trim() }]
+              : [];
 
       const res = await apiPost<{
         jobId: string;
@@ -491,7 +625,7 @@ export function VideoEditorView({
         captionsTrack: effectiveCaptions,
         aspectRatio,
         trimStartSec,
-        trimDurationSec,
+        trimDurationSec: durationSec,
         speed,
         zoomFactor,
         fadeInOut,
@@ -718,6 +852,45 @@ export function VideoEditorView({
         >
           AI Edit &amp; Trim
         </button>
+      </div>
+
+      <div className="card" style={{ padding: 14, marginBottom: 14 }}>
+        <b>Full cut from your footage</b>
+        <p style={{ color: "var(--muted)", fontSize: 12, margin: "6px 0 10px" }}>
+          Type the script, list what should happen on screen, and the editor keeps your product demo and character video until that length is done. A generated shot alone stays about 8 seconds.
+        </p>
+        <label style={{ display: "grid", gap: 4, fontSize: 12 }}>
+          <span>Script</span>
+          <textarea
+            rows={4}
+            value={editorScript}
+            placeholder="Write the words the video should follow…"
+            onChange={(e) => setEditorScript(e.target.value)}
+          />
+        </label>
+        <label style={{ display: "grid", gap: 4, fontSize: 12, marginTop: 8 }}>
+          <span>What happens in the video, one line at a time</span>
+          <textarea
+            rows={4}
+            value={sceneDirections}
+            onChange={(e) => setSceneDirections(e.target.value)}
+          />
+        </label>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+          <button type="button" className="btn secondary" onClick={useSavedFootage}>
+            Use saved demo and character
+          </button>
+          <button type="button" className="btn secondary" disabled={analyzingVideo} onClick={() => void analyzeSelectedVideo()}>
+            {analyzingVideo ? "Analyzing format…" : "Analyze selected video"}
+          </button>
+          <button type="button" className="btn primary" disabled={rendering} onClick={() => void buildFullCut()}>
+            {rendering ? "Building full cut…" : `Build ${Math.max(trimDurationSec, secondsForScript(editorScript || activeScriptText))}s cut`}
+          </button>
+        </div>
+        {uploadPct !== null && (
+          <p style={{ fontSize: 12, marginTop: 8 }}>Uploading {uploadPct}%</p>
+        )}
+        {analysisNote && <p style={{ fontSize: 12, marginTop: 8 }}>{analysisNote}</p>}
       </div>
 
       <div className={`editor-workspace mob-${mobilePanel}`}>
@@ -1222,7 +1395,7 @@ export function VideoEditorView({
                 <input
                   type="number"
                   min={2}
-                  max={60}
+                  max={180}
                   value={trimDurationSec}
                   onChange={(e) => setTrimDurationSec(Number(e.target.value))}
                 />

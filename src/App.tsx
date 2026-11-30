@@ -1970,6 +1970,11 @@ export default function App() {
           onPatchProject={mos.patchContentProject}
           onAddMediaAsset={(asset) => mos.setMediaAssets((prev) => [asset, ...prev])}
           onConsumeCredits={mos.consumeCredits}
+          onSendToEditor={(urls) => setPendingEditorClips(urls)}
+          onSetActiveScript={(title, text) => {
+            setActiveScriptTitle(title);
+            setActiveScriptText(text);
+          }}
           go={go}
           notify={notify}
         />
